@@ -50,8 +50,8 @@ class WorkbookData:
 class ComparisonData:
     people: pd.DataFrame
     indicators: tuple[Indicator, ...]
-    only_entry: int
-    only_exit: int
+    only_entry: pd.DataFrame
+    only_exit: pd.DataFrame
     territory_changes: int = 0
 
     @property
@@ -107,7 +107,12 @@ def _match_required_columns(columns: list[object]) -> tuple[dict[str, str], list
     return found, errors
 
 
-def load_workbook(filename: str, content: bytes) -> WorkbookData:
+def load_workbook(
+    filename: str,
+    content: bytes,
+    corrections: tuple[tuple[str, str, str], ...] = (),
+) -> WorkbookData:
+    """Lee y valida el archivo. Cada corrección es (nombre, documento errado, documento correcto)."""
     result = WorkbookData(filename=filename)
     try:
         excel = pd.ExcelFile(BytesIO(content), engine="openpyxl")
@@ -144,6 +149,17 @@ def load_workbook(filename: str, content: bytes) -> WorkbookData:
     people["_territory"] = people[columns[TERRITORY_COLUMN]].map(
         lambda value: "" if pd.isna(value) else " ".join(str(value).split())
     )
+
+    # Exige nombre y documento errado a la vez, para no tocar a otra persona con ese documento.
+    corrected = 0
+    for name, wrong, correct in corrections:
+        match = people["_id"].eq(normalize_identifier(wrong)) & people["_name"].map(normalize_label).eq(
+            normalize_label(name)
+        )
+        people.loc[match, "_id"] = normalize_identifier(correct)
+        corrected += int(match.sum())
+    if corrected:
+        result.warnings.append(f"Documentos corregidos automáticamente por la app: {corrected}.")
 
     empty_rows = people["_id"].eq("") & people[answer_columns].isna().all(axis=1)
     if empty_rows.any():
@@ -188,6 +204,14 @@ def load_workbook(filename: str, content: bytes) -> WorkbookData:
     return result
 
 
+def _unpaired(people: pd.DataFrame, other_ids: set[str]) -> pd.DataFrame:
+    """Personas cuyo documento no está en el otro archivo."""
+    unpaired = people.loc[~people["_id"].isin(other_ids), ["_name", "_id", "_territory"]]
+    return unpaired.sort_values(["_territory", "_name"], key=lambda series: series.str.casefold()).reset_index(
+        drop=True
+    )
+
+
 def compare_workbooks(entry: WorkbookData, exit_: WorkbookData) -> tuple[ComparisonData | None, list[str]]:
     errors: list[str] = []
     if not entry.ok or not exit_.ok:
@@ -218,8 +242,8 @@ def compare_workbooks(entry: WorkbookData, exit_: WorkbookData) -> tuple[Compari
         ComparisonData(
             people=merged.sort_values("_display_name", key=lambda series: series.str.casefold()).reset_index(drop=True),
             indicators=tuple(entry.indicators),
-            only_entry=len(entry_ids - exit_ids),
-            only_exit=len(exit_ids - entry_ids),
+            only_entry=_unpaired(entry.people, exit_ids),
+            only_exit=_unpaired(exit_.people, entry_ids),
             territory_changes=int(territory_changes.sum()),
         ),
         errors,

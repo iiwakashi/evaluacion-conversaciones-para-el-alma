@@ -29,7 +29,22 @@ La visualización solo se habilita cuando ambos archivos cumplen las condiciones
 - todas las respuestas corresponden a rojo, amarillo o verde;
 - existe al menos una persona en ambos momentos.
 
-Las filas completamente vacías se ignoran. Las personas presentes en un solo momento se informan y no aparecen en el selector.
+Las filas completamente vacías se ignoran. Las personas cuyo documento está en un solo archivo no se comparan: la app dice cuántas son por territorio y muestra la lista.
+
+## Corrección de documentos
+
+Los documentos mal digitados que ya se verificaron se corrigen al leer el archivo, sin modificar el Excel.
+Se configuran en los secretos de Streamlit (en línea: **Settings → Secrets**; local: `.streamlit/secrets.toml`,
+que no se sube al repositorio). Nunca deben escribirse en el código:
+
+```toml
+[[document_corrections]]
+name = "Nombre como aparece en el archivo"
+wrong = "documento errado"
+correct = "documento correcto"
+```
+
+Solo se aplica si coinciden el nombre y el documento errado. La app avisa cuántos documentos corrigió.
 
 ## Ejecución local
 

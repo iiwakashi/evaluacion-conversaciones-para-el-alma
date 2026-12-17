@@ -16,8 +16,17 @@ st.markdown(APP_CSS, unsafe_allow_html=True)
 
 
 @st.cache_data(show_spinner=False)
-def parse_uploaded_workbook(filename: str, content: bytes):
-    return load_workbook(filename, content)
+def parse_uploaded_workbook(filename: str, content: bytes, corrections: tuple):
+    return load_workbook(filename, content, corrections)
+
+
+def document_corrections() -> tuple:
+    """Lee las correcciones de los secretos de Streamlit: el repositorio es público y no debe tener cédulas."""
+    try:
+        rows = st.secrets.get("document_corrections", [])
+    except FileNotFoundError:
+        return ()
+    return tuple((row["name"], row["wrong"], row["correct"]) for row in rows)
 
 
 def show_validation(title: str, workbook) -> None:
@@ -30,6 +39,8 @@ def show_validation(title: str, workbook) -> None:
     for message in workbook.warnings:
         st.warning(message, icon="⚠️")
 
+
+corrections = document_corrections()
 
 st.title("Evaluación Conversaciones para el alma")
 st.markdown(
@@ -51,7 +62,7 @@ if st.session_state.validated_files is None:
         st.info("La aplicación comenzará validando la hoja Sheet1 y sus columnas en el archivo de entrada.")
         st.stop()
 
-    entry = parse_uploaded_workbook(entry_file.name, entry_file.getvalue())
+    entry = parse_uploaded_workbook(entry_file.name, entry_file.getvalue(), corrections)
     show_validation("Entrada", entry)
     if not entry.ok:
         st.stop()
@@ -65,7 +76,7 @@ if st.session_state.validated_files is None:
         st.info("El archivo de entrada está listo. Cargue ahora el archivo de salida.")
         st.stop()
 
-    exit_data = parse_uploaded_workbook(exit_file.name, exit_file.getvalue())
+    exit_data = parse_uploaded_workbook(exit_file.name, exit_file.getvalue(), corrections)
     show_validation("Salida", exit_data)
     if not exit_data.ok:
         st.stop()
@@ -79,8 +90,8 @@ if st.session_state.validated_files is None:
     st.rerun()
 
 stored_files = st.session_state.validated_files
-entry = parse_uploaded_workbook(stored_files["entry_name"], stored_files["entry_content"])
-exit_data = parse_uploaded_workbook(stored_files["exit_name"], stored_files["exit_content"])
+entry = parse_uploaded_workbook(stored_files["entry_name"], stored_files["entry_content"], corrections)
+exit_data = parse_uploaded_workbook(stored_files["exit_name"], stored_files["exit_content"], corrections)
 
 comparison, comparison_errors = compare_workbooks(entry, exit_data)
 if comparison_errors:
@@ -97,11 +108,38 @@ with action_column:
         st.session_state.pop("entry_file", None)
         st.session_state.pop("exit_file", None)
         st.rerun()
-if comparison.only_entry or comparison.only_exit:
-    st.warning(
-        f"Sin pareja de comparación: {comparison.only_entry} solo en entrada y "
-        f"{comparison.only_exit} solo en salida. No se incluyen en el selector."
+for moment, workbook in (("Entrada", entry), ("Salida", exit_data)):
+    for message in workbook.warnings:
+        st.info(f"{moment}: {message}")
+unpaired_groups = [
+    (found, missing, people)
+    for found, missing, people in (
+        ("entrada", "salida", comparison.only_entry),
+        ("salida", "entrada", comparison.only_exit),
     )
+    if len(people)
+]
+if unpaired_groups:
+    lines = []
+    for found, missing, people in unpaired_groups:
+        by_territory = ", ".join(
+            f"{name}: {count}" for name, count in people["_territory"].value_counts().sort_index().items()
+        )
+        lines.append(f"- **{len(people)}** en el archivo de {found}, pero no en el de {missing} ({by_territory}).")
+    st.warning(
+        "**Hay personas que no se pueden comparar porque su documento está en un solo archivo:**\n\n"
+        + "\n".join(lines)
+        + "\n\nPuede ser que falte una de las dos mediciones, que el otro archivo no incluya ese territorio "
+        "o que el documento esté escrito distinto."
+    )
+    with st.expander("Ver quiénes son"):
+        for found, missing, people in unpaired_groups:
+            st.markdown(f"**Están en {found} y faltan en {missing}**")
+            st.dataframe(
+                people.rename(columns={"_name": "Nombre", "_id": "Documento", "_territory": "Territorio"}),
+                hide_index=True,
+                use_container_width=True,
+            )
 
 if comparison.territory_changes:
     st.warning(

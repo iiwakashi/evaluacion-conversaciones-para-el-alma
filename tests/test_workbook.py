@@ -57,6 +57,32 @@ def test_duplicate_identifier_is_rejected():
     assert any("repetidos (123)" in error for error in workbook.errors)
 
 
+def test_document_correction_requires_name_and_wrong_document():
+    rows = [
+        ("123", "Persona Uno", "Costa Rica", scores8(1)),
+        ("123", "María Dos", "Costa Rica", scores8(2)),
+    ]
+    workbook = load_workbook("corregido.xlsx", make_workbook(rows), (("Maria  dos", "123", "456"),))
+    assert workbook.ok, workbook.errors
+    assert dict(zip(workbook.people["_name"], workbook.people["_id"])) == {
+        "Persona Uno": "123",
+        "María Dos": "456",
+    }
+    assert workbook.warnings == ["Documentos corregidos automáticamente por la app: 1."]
+
+
+def test_unpaired_people_are_listed():
+    entry = load_workbook(
+        "entrada.xlsx", make_workbook([*ONE, ("789", "Sin Salida", "Costa Rica", scores8(1))])
+    )
+    exit_ = load_workbook(
+        "salida.xlsx", make_workbook([*ONE, ("456", "Sin Entrada", "Villagorgona", scores8(1))])
+    )
+    comparison, _ = compare_workbooks(entry, exit_)
+    assert comparison.only_entry.values.tolist() == [["Sin Salida", "789", "Costa Rica"]]
+    assert comparison.only_exit.values.tolist() == [["Sin Entrada", "456", "Villagorgona"]]
+
+
 def test_other_sheet_name_is_rejected():
     workbook = load_workbook("hoja.xlsx", make_workbook(ONE, sheet="RESPUESTAS"))
     assert not workbook.ok
