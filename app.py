@@ -4,11 +4,11 @@ import streamlit as st
 
 from bienestar.exports import comparison_summary_xlsx, person_view_pdf
 from bienestar.visualization import APP_CSS, LEGEND_HTML, evolution_html, summary_html
-from bienestar.workbook import compare_workbooks, load_workbook, person_evolution
+from bienestar.workbook import compare_workbooks, load_workbook, normalize_label, person_evolution
 
 
 st.set_page_config(
-    page_title="Evolución de Círculos de Bienestar",
+    page_title="Evaluación Conversaciones para el alma",
     page_icon="🟢",
     layout="wide",
 )
@@ -31,7 +31,7 @@ def show_validation(title: str, workbook) -> None:
         st.warning(message, icon="⚠️")
 
 
-st.title("Evolución de Círculos de Bienestar")
+st.title("Evaluación Conversaciones para el alma")
 st.markdown(
     '<p class="app-subtitle">Compare la medición de entrada y salida de cada persona. Los archivos se procesan en memoria y no se guardan.</p>',
     unsafe_allow_html=True,
@@ -48,7 +48,7 @@ if st.session_state.validated_files is None:
     )
 
     if entry_file is None:
-        st.info("La aplicación comenzará validando las hojas RESPUESTAS y SET UP del archivo de entrada.")
+        st.info("La aplicación comenzará validando la hoja Sheet1 y sus columnas en el archivo de entrada.")
         st.stop()
 
     entry = parse_uploaded_workbook(entry_file.name, entry_file.getvalue())
@@ -103,6 +103,21 @@ if comparison.only_entry or comparison.only_exit:
         f"{comparison.only_exit} solo en salida. No se incluyen en el selector."
     )
 
+if comparison.territory_changes:
+    st.warning(
+        f"{comparison.territory_changes} personas tienen una ciudad distinta en entrada y salida. "
+        "Se usa la de salida."
+    )
+
+ALL_TERRITORIES = "Todos"
+territory = st.selectbox(
+    "Filtre por territorio",
+    options=[ALL_TERRITORIES, *comparison.territories],
+)
+if territory != ALL_TERRITORIES:
+    comparison = comparison.filter_territory(territory)
+st.caption(f"{len(comparison.people)} personas en la selección. El Excel se descarga con este mismo filtro.")
+
 labels = {}
 for _, row in comparison.people.iterrows():
     last_digits = row["_id"][-4:] if len(row["_id"]) >= 4 else row["_id"]
@@ -116,33 +131,39 @@ selected_id = st.selectbox(
 
 selected_row = comparison.people.loc[comparison.people["_id"] == selected_id].iloc[0]
 st.subheader(selected_row["_display_name"])
+st.caption(f"Territorio: {selected_row['_territory']}")
 st.markdown(LEGEND_HTML, unsafe_allow_html=True)
 
 evolution, metrics = person_evolution(comparison, selected_id)
 st.markdown(evolution_html(evolution), unsafe_allow_html=True)
 st.markdown(summary_html(metrics), unsafe_allow_html=True)
 
-pdf_bytes = person_view_pdf(selected_row["_display_name"], evolution, metrics)
+pdf_bytes = person_view_pdf(
+    selected_row["_display_name"], selected_row["_territory"], evolution, metrics
+)
 xlsx_bytes = comparison_summary_xlsx(comparison)
 safe_name = "".join(
     character
     for character in selected_row["_display_name"]
     if character.isalnum() or character in " _-"
 ).strip()
+territory_suffix = "" if territory == ALL_TERRITORIES else "_" + normalize_label(territory).replace(" ", "_")
 download_pdf, download_xlsx = st.columns(2)
 with download_pdf:
     st.download_button(
         "Descargar vista individual en PDF",
         data=pdf_bytes,
-        file_name=f"evolucion_{safe_name or selected_id}.pdf",
+        file_name=f"evaluacion_{safe_name or selected_id}.pdf",
         mime="application/pdf",
         use_container_width=True,
     )
 with download_xlsx:
     st.download_button(
-        "Descargar resumen de personas en Excel",
+        "Descargar resumen de personas en Excel"
+        if territory == ALL_TERRITORIES
+        else f"Descargar resumen de {territory} en Excel",
         data=xlsx_bytes,
-        file_name="resumen_personas_comparables.xlsx",
+        file_name=f"resumen_personas_comparables{territory_suffix}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True,
     )

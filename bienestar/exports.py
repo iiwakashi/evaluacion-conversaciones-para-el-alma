@@ -24,6 +24,7 @@ def comparison_summary_rows(comparison: ComparisonData) -> list[dict]:
             {
                 "Nombre": person["_display_name"],
                 "Cédula": person["_id"],
+                "Territorio": person["_territory"],
                 "Mejoran": metrics["improved"],
                 "Empeoran": metrics["worsened"],
                 "No cambian": metrics["unchanged"],
@@ -35,7 +36,7 @@ def comparison_summary_rows(comparison: ComparisonData) -> list[dict]:
 
 def comparison_summary_xlsx(comparison: ComparisonData) -> bytes:
     """Genera un Excel filtrable con una fila por persona comparable."""
-    headers = ["Nombre", "Cédula", "Mejoran", "Empeoran", "No cambian", "Resultado neto"]
+    headers = ["Nombre", "Cédula", "Territorio", "Mejoran", "Empeoran", "No cambian", "Resultado neto"]
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Resumen"
@@ -57,17 +58,17 @@ def comparison_summary_xlsx(comparison: ComparisonData) -> bytes:
         for cell in row:
             cell.font = Font(name="Arial", size=10, color="182026")
             cell.alignment = Alignment(
-                horizontal="left" if cell.column <= 2 else "right",
+                horizontal="left" if cell.column <= 3 else "right",
                 vertical="center",
             )
         row[1].number_format = "@"
 
-    widths = {"A": 34, "B": 18, "C": 12, "D": 12, "E": 14, "F": 18}
+    widths = {"A": 34, "B": 18, "C": 20, "D": 12, "E": 12, "F": 14, "G": 18}
     for column, width in widths.items():
         sheet.column_dimensions[column].width = width
 
     last_row = max(sheet.max_row, 2)
-    table = Table(displayName="ResumenComparables", ref=f"A1:F{last_row}")
+    table = Table(displayName="ResumenComparables", ref=f"A1:G{last_row}")
     table.tableStyleInfo = TableStyleInfo(
         name="TableStyleMedium4",
         showFirstColumn=False,
@@ -121,22 +122,25 @@ def _draw_centered_lines(
         pdf.drawCentredString(center_x, start_y - index * (font_size + 1.5), line)
 
 
-def person_view_pdf(name: str, evolution: list[dict], metrics: dict[str, int]) -> bytes:
+def person_view_pdf(name: str, territory: str, evolution: list[dict], metrics: dict[str, int]) -> bytes:
     """Dibuja la vista individual en una página carta horizontal."""
     output = BytesIO()
     page_width, page_height = landscape(letter)
     pdf = canvas.Canvas(output, pagesize=(page_width, page_height))
     margin = 30
 
-    pdf.setTitle(f"Evolución - {name}")
+    pdf.setTitle(f"Evaluación - {name}")
     pdf.setFillColor(HexColor("#173F35"))
     pdf.setFont("Helvetica-Bold", 18)
-    pdf.drawString(margin, page_height - 36, "Evolución de Círculos de Bienestar")
+    pdf.drawString(margin, page_height - 36, "Evaluación Conversaciones para el alma")
     pdf.setFillColor(HexColor("#182026"))
     pdf.setFont("Helvetica-Bold", 13)
-    pdf.drawString(margin, page_height - 58, name)
+    pdf.drawString(margin, page_height - 55, name)
+    pdf.setFillColor(HexColor("#52606D"))
+    pdf.setFont("Helvetica", 9)
+    pdf.drawString(margin, page_height - 68, f"Territorio: {territory}")
 
-    legend_y = page_height - 79
+    legend_y = page_height - 86
     for index, (label, color) in enumerate(
         (("Rojo", COLORS[1]), ("Amarillo", COLORS[2]), ("Verde", COLORS[3]))
     ):
@@ -184,7 +188,7 @@ def person_view_pdf(name: str, evolution: list[dict], metrics: dict[str, int]) -
     pdf.line(margin, 82, page_width - margin, 82)
     pdf.setFillColor(HexColor("#182026"))
     pdf.setFont("Helvetica-Bold", 11)
-    pdf.drawString(margin, 68, "Resumen total de evolución")
+    pdf.drawString(margin, 68, "Resumen total de evaluación")
 
     metric_items = [
         ("Mejoran", metrics["improved"], "#2FA34A"),

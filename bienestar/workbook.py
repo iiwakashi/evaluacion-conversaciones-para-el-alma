@@ -1,11 +1,20 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 import re
 import unicodedata
 
 import pandas as pd
+
+from bienestar.rules import (
+    ID_COLUMN,
+    INDICATOR_RULES,
+    NAME_COLUMN,
+    REQUIRED_COLUMNS,
+    SHEET_NAME,
+    TERRITORY_COLUMN,
+)
 
 
 SCORE_NAMES = {1: "Rojo", 2: "Amarillo", 3: "Verde"}
@@ -27,11 +36,6 @@ class Indicator:
 @dataclass
 class WorkbookData:
     filename: str
-    responses_sheet: str | None = None
-    setup_sheet: str | None = None
-    id_column: str | None = None
-    name_column: str | None = None
-    city_column: str | None = None
     indicators: list[Indicator] = field(default_factory=list)
     people: pd.DataFrame = field(default_factory=pd.DataFrame)
     errors: list[str] = field(default_factory=list)
@@ -48,6 +52,15 @@ class ComparisonData:
     indicators: tuple[Indicator, ...]
     only_entry: int
     only_exit: int
+    territory_changes: int = 0
+
+    @property
+    def territories(self) -> list[str]:
+        return sorted(self.people["_territory"].unique(), key=normalize_label)
+
+    def filter_territory(self, territory: str) -> ComparisonData:
+        people = self.people.loc[self.people["_territory"] == territory].reset_index(drop=True)
+        return replace(self, people=people)
 
 
 def normalize_label(value: object) -> str:
@@ -78,104 +91,20 @@ def normalize_identifier(value: object) -> str:
     return compact if compact.isdigit() else text.casefold()
 
 
-def _find_sheet(sheet_names: list[str], expected: str) -> str | None:
-    normalized_expected = normalize_label(expected).replace(" ", "")
-    matches = [
-        name
-        for name in sheet_names
-        if normalize_label(name).replace(" ", "") == normalized_expected
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _find_column(columns: list[object], aliases: tuple[str, ...]) -> str | None:
-    normalized = {str(column): normalize_label(column) for column in columns}
-    alias_keys = [normalize_label(alias) for alias in aliases]
-    for alias in alias_keys:
-        exact = [column for column, key in normalized.items() if key == alias]
-        if len(exact) == 1:
-            return exact[0]
-    return None
-
-
-def _read_setup(excel: pd.ExcelFile, sheet_name: str) -> tuple[list[dict], list[str]]:
-    raw = pd.read_excel(excel, sheet_name=sheet_name, header=None, dtype=object)
+def _match_required_columns(columns: list[object]) -> tuple[dict[str, str], list[str]]:
+    """Ubica las columnas predeterminadas sin depender de tildes, mayúsculas o espacios."""
+    found: dict[str, str] = {}
     errors: list[str] = []
-    header_row = None
-    column_map: dict[str, int] = {}
-    required = {
-        "indicator": ("indicador", "indicador o"),
-        "dimension": ("dimension",),
-        "label": ("nombre corto",),
-        "red": ("rojo",),
-        "yellow": ("amarillo",),
-        "green": ("verde",),
-    }
-
-    for row_index in range(min(len(raw), 20)):
-        values = [normalize_label(value) for value in raw.iloc[row_index].tolist()]
-        candidate: dict[str, int] = {}
-        for field_name, aliases in required.items():
-            alias_keys = {normalize_label(alias) for alias in aliases}
-            found = [index for index, value in enumerate(values) if value in alias_keys]
-            if found:
-                candidate[field_name] = found[0]
-        if len(candidate) == len(required):
-            header_row = row_index
-            column_map = candidate
-            break
-
-    if header_row is None:
-        return [], ["La hoja SET UP no contiene las columnas Indicador, Dimensión, Nombre corto, ROJO, AMARILLO y VERDE."]
-
-    rows: list[dict] = []
-    for row_index in range(header_row + 1, len(raw)):
-        row = raw.iloc[row_index]
-        label = row.iloc[column_map["label"]]
-        if normalize_label(label) == "":
-            continue
-        answers = {
-            1: row.iloc[column_map["red"]],
-            2: row.iloc[column_map["yellow"]],
-            3: row.iloc[column_map["green"]],
-        }
-        if any(normalize_answer(answer) == "" for answer in answers.values()):
-            errors.append(f"El indicador '{label}' no tiene las tres respuestas de color en SET UP.")
-            continue
-        rows.append(
-            {
-                "number": str(row.iloc[column_map["indicator"]]).strip(),
-                "dimension": str(row.iloc[column_map["dimension"]]).strip(),
-                "label": str(label).strip(),
-                "answers": {score: str(answer).strip() for score, answer in answers.items()},
-            }
-        )
-
-    if not rows:
-        errors.append("SET UP no contiene indicadores utilizables.")
-    return rows, errors
-
-
-def _match_response_column(columns: list[object], label: str) -> tuple[str | None, str | None]:
-    label_key = normalize_label(label)
-    stopwords = {"a", "de", "del", "el", "la", "las", "los", "y"}
-    label_terms = {term for term in label_key.split() if term not in stopwords}
-    matches = []
-    for column in columns:
-        column_key = normalize_label(column)
-        question_key = normalize_label(str(column).split(":", 1)[0])
-        question_terms = {term for term in question_key.split() if term not in stopwords}
-        exact_or_prefix = label_key and (
-            column_key.startswith(label_key) or label_key.startswith(column_key)
-        )
-        same_question_terms = label_terms and label_terms == question_terms
-        if exact_or_prefix or same_question_terms:
-            matches.append(str(column))
-    if len(matches) == 1:
-        return matches[0], None
-    if not matches:
-        return None, f"No se encontró en RESPUESTAS la pregunta correspondiente a '{label}'."
-    return None, f"La pregunta '{label}' coincide con varias columnas de RESPUESTAS: {', '.join(matches)}."
+    for required in REQUIRED_COLUMNS:
+        key = normalize_label(required)
+        matches = [column for column in columns if normalize_label(column) == key]
+        if len(matches) == 1:
+            found[required] = matches[0]
+        elif not matches:
+            errors.append(f"Falta la columna '{required}' en la hoja {SHEET_NAME}.")
+        else:
+            errors.append(f"La columna '{required}' está repetida en la hoja {SHEET_NAME}.")
+    return found, errors
 
 
 def load_workbook(filename: str, content: bytes) -> WorkbookData:
@@ -186,61 +115,35 @@ def load_workbook(filename: str, content: bytes) -> WorkbookData:
         result.errors.append(f"No fue posible abrir el archivo como Excel: {exc}")
         return result
 
-    result.responses_sheet = _find_sheet(excel.sheet_names, "RESPUESTAS")
-    result.setup_sheet = _find_sheet(excel.sheet_names, "SET UP")
-    if result.responses_sheet is None:
-        result.errors.append("No se encontró una única hoja llamada RESPUESTAS.")
-    if result.setup_sheet is None:
-        result.errors.append("No se encontró una única hoja llamada SET UP o SETUP.")
-    if result.errors:
+    sheets = [name for name in excel.sheet_names if name.strip().casefold() == SHEET_NAME.casefold()]
+    if not sheets:
+        result.errors.append(f"No se encontró la hoja {SHEET_NAME}, que es donde debe estar la información.")
         return result
 
-    setup_rows, setup_errors = _read_setup(excel, result.setup_sheet)
-    result.errors.extend(setup_errors)
+    responses = pd.read_excel(excel, sheet_name=sheets[0], dtype=object).dropna(how="all")
+    columns, column_errors = _match_required_columns(responses.columns.tolist())
+    if column_errors:
+        result.errors.extend(column_errors)
+        return result
+    if responses.empty:
+        result.errors.append(f"La hoja {SHEET_NAME} no tiene respuestas.")
+        return result
 
-    responses = pd.read_excel(
-        excel,
-        sheet_name=result.responses_sheet,
-        dtype=object,
-    ).dropna(how="all")
-    columns = responses.columns.tolist()
-    result.id_column = _find_column(
-        columns,
-        ("Número de Cédula", "Numero de Cedula", "Cédula", "Cedula"),
-    )
-    result.name_column = _find_column(columns, ("Nombre Completo", "Nombre y apellidos", "Nombre"))
-    result.city_column = _find_column(columns, ("Ciudad", "Municipio", "Territorio"))
-    if result.id_column is None:
-        result.errors.append("RESPUESTAS no contiene una columna reconocible de número de cédula.")
-    if result.name_column is None:
-        result.errors.append("RESPUESTAS no contiene una columna reconocible de nombre completo.")
-
-    indicators: list[Indicator] = []
-    for setup_row in setup_rows:
-        response_column, error = _match_response_column(columns, setup_row["label"])
-        if error:
-            result.errors.append(error)
-            continue
-        indicators.append(
-            Indicator(
-                number=setup_row["number"],
-                dimension=setup_row["dimension"],
-                label=setup_row["label"],
-                answers=setup_row["answers"],
-                response_column=response_column,
-            )
-        )
+    indicators = [
+        Indicator(**{**rule, "response_column": columns[rule["response_column"]]})
+        for rule in INDICATOR_RULES
+    ]
     result.indicators = indicators
-    if result.errors:
-        return result
 
     answer_columns = [indicator.response_column for indicator in indicators]
-    relevant_columns = [result.id_column, result.name_column, *answer_columns]
-    if result.city_column:
-        relevant_columns.append(result.city_column)
-    people = responses[relevant_columns].copy()
-    people["_id"] = people[result.id_column].map(normalize_identifier)
-    people["_name"] = people[result.name_column].fillna("").astype(str).str.strip()
+    people = responses[
+        [columns[ID_COLUMN], columns[NAME_COLUMN], columns[TERRITORY_COLUMN], *answer_columns]
+    ].copy()
+    people["_id"] = people[columns[ID_COLUMN]].map(normalize_identifier)
+    people["_name"] = people[columns[NAME_COLUMN]].fillna("").astype(str).str.strip()
+    people["_territory"] = people[columns[TERRITORY_COLUMN]].map(
+        lambda value: "" if pd.isna(value) else " ".join(str(value).split())
+    )
 
     empty_rows = people["_id"].eq("") & people[answer_columns].isna().all(axis=1)
     if empty_rows.any():
@@ -249,14 +152,18 @@ def load_workbook(filename: str, content: bytes) -> WorkbookData:
 
     missing_id = people["_id"].eq("")
     if missing_id.any():
-        result.errors.append(f"Hay {int(missing_id.sum())} respuestas con datos pero sin número de cédula.")
+        result.errors.append(f"Hay {int(missing_id.sum())} respuestas con datos pero sin número de documento.")
     missing_name = people["_name"].eq("")
     if missing_name.any():
-        result.errors.append(f"Hay {int(missing_name.sum())} personas sin nombre completo.")
+        result.errors.append(f"Hay {int(missing_name.sum())} personas sin nombre en la columna {NAME_COLUMN}.")
+    missing_territory = people["_territory"].eq("")
+    if missing_territory.any():
+        result.errors.append(f"Hay {int(missing_territory.sum())} personas sin {TERRITORY_COLUMN.lower()}.")
     duplicates = people.loc[people["_id"].ne(""), "_id"].duplicated(keep=False)
     if duplicates.any():
         result.errors.append(
-            f"Hay {people.loc[duplicates, '_id'].nunique()} cédulas duplicadas; debe existir una fila por persona y momento."
+            f"Hay {people.loc[duplicates, '_id'].nunique()} documentos repetidos "
+            f"({', '.join(people.loc[duplicates, '_id'].unique())}); debe existir una fila por persona y momento."
         )
 
     for indicator in indicators:
@@ -274,39 +181,25 @@ def load_workbook(filename: str, content: bytes) -> WorkbookData:
             )
         if unmatched.any():
             result.errors.append(
-                f"'{indicator.label}' tiene {int(unmatched.sum())} respuestas que no coinciden con SET UP."
+                f"'{indicator.label}' tiene {int(unmatched.sum())} respuestas que no coinciden con las reglas de la evaluación."
             )
 
     result.people = people.reset_index(drop=True)
     return result
 
 
-def _setup_signature(workbook: WorkbookData) -> dict[str, tuple]:
-    return {
-        indicator.key: (
-            normalize_label(indicator.dimension),
-            tuple(normalize_answer(indicator.answers[score]) for score in (1, 2, 3)),
-        )
-        for indicator in workbook.indicators
-    }
-
-
 def compare_workbooks(entry: WorkbookData, exit_: WorkbookData) -> tuple[ComparisonData | None, list[str]]:
     errors: list[str] = []
     if not entry.ok or not exit_.ok:
         return None, ["Los dos archivos deben superar sus validaciones antes de compararlos."]
-    if _setup_signature(entry) != _setup_signature(exit_):
-        errors.append("Los indicadores o las clasificaciones de SET UP difieren entre entrada y salida.")
-        return None, errors
-
     entry_ids = set(entry.people["_id"])
     exit_ids = set(exit_.people["_id"])
     common_ids = entry_ids & exit_ids
     if not common_ids:
         return None, ["No hay personas comunes entre los archivos de entrada y salida."]
 
-    entry_columns = ["_id", "_name"] + [f"score::{indicator.key}" for indicator in entry.indicators]
-    exit_columns = ["_id", "_name"] + [f"score::{indicator.key}" for indicator in exit_.indicators]
+    entry_columns = ["_id", "_name", "_territory"] + [f"score::{indicator.key}" for indicator in entry.indicators]
+    exit_columns = ["_id", "_name", "_territory"] + [f"score::{indicator.key}" for indicator in exit_.indicators]
     merged = entry.people[entry_columns].merge(
         exit_.people[exit_columns],
         on="_id",
@@ -317,12 +210,17 @@ def compare_workbooks(entry: WorkbookData, exit_: WorkbookData) -> tuple[Compari
     merged["_display_name"] = merged["_name_exit"].where(
         merged["_name_exit"].str.strip().ne(""), merged["_name_entry"]
     )
+    merged["_territory"] = merged["_territory_exit"]
+    territory_changes = merged["_territory_entry"].map(normalize_label).ne(
+        merged["_territory_exit"].map(normalize_label)
+    )
     return (
         ComparisonData(
             people=merged.sort_values("_display_name", key=lambda series: series.str.casefold()).reset_index(drop=True),
             indicators=tuple(entry.indicators),
             only_entry=len(entry_ids - exit_ids),
             only_exit=len(exit_ids - entry_ids),
+            territory_changes=int(territory_changes.sum()),
         ),
         errors,
     )

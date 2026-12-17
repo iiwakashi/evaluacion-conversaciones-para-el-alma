@@ -41,7 +41,7 @@ def summary_html(metrics: dict[str, int]) -> str:
     net_text = f"+{net}" if net > 0 else str(net)
     return f"""
     <section class="summary-section">
-      <h2>Resumen total de evolución</h2>
+      <h2>Resumen total de evaluación</h2>
       <div class="summary-grid">
         <div class="metric-card metric-improved"><span>Mejoran</span><strong>{metrics['improved']}</strong></div>
         <div class="metric-card metric-worsened"><span>Empeoran</span><strong>{metrics['worsened']}</strong></div>

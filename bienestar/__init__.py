@@ -1,2 +1,2 @@
-"""Lógica para comparar mediciones de los Círculos de Bienestar."""
+"""Lógica para comparar mediciones de Conversaciones para el alma."""
 
